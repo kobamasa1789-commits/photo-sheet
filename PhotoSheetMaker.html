@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Sheet Maker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, sans-serif;
+  margin: 0; padding: 20px;
+  background: #f5f5f5; color: #222;
+}
+.container { max-width: 520px; margin: auto; }
+h1 { font-size: 24px; }
+.card {
+  background: white; border-radius: 16px;
+  padding: 18px; margin: 16px 0;
+}
+button, .upload {
+  display: block; width: 100%; padding: 16px;
+  border: 0; border-radius: 12px;
+  font-size: 16px; font-weight: bold;
+  text-align: center; cursor: pointer;
+}
+.upload { background: #e9eef8; color: #234; }
+button { background: #2457a7; color: white; }
+button:disabled { background: #aaa; }
+input[type=file] { display: none; }
+.info { color: #666; font-size: 13px; line-height: 1.7; }
+#preview {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 6px; margin-top: 14px;
+}
+#preview img {
+  width: 100%; aspect-ratio: 1;
+  object-fit: cover; border-radius: 5px;
+}
+#status { white-space: pre-wrap; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Photo Sheet Maker</h1>
+  <p class="info">写真30枚をA4用紙1枚に配置するツールです。</p>
+
+  <div class="card">
+    <h3>① 写真を選択</h3>
+    <label class="upload" for="photos">写真をまとめて選ぶ</label>
+    <input id="photos" type="file" accept="image/*" multiple>
+    <p id="count" class="info">選択された写真：0枚</p>
+    <div id="preview"></div>
+  </div>
+
+  <div class="card">
+    <h3>② 印刷設定</h3>
+    <p class="info">
+      用紙：A4<br>
+      配置：5列 × 6行（30枚/ページ）<br>
+      写真サイズ：38mm × 38mm<br>
+      写真間隔：3mm<br>
+      トリミング：中央で自動正方形
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>③ PDF作成</h3>
+    <button id="make" disabled>PDFを作成する</button>
+    <p id="status" class="info"></p>
+  </div>
+</div>
+
+<script>
+const input = document.getElementById("photos");
+const preview = document.getElementById("preview");
+const count = document.getElementById("count");
+const makeButton = document.getElementById("make");
+const status = document.getElementById("status");
+
+let selectedFiles = [];
+
+input.addEventListener("change", () => {
+  selectedFiles = Array.from(input.files || []);
+  preview.innerHTML = "";
+
+  count.textContent = `選択された写真：${selectedFiles.length}枚`;
+  makeButton.disabled = selectedFiles.length === 0;
+
+  selectedFiles.forEach(file => {
+    const url = URL.createObjectURL(file);
+    const img = document.createElement("img");
+    img.src = url;
+    preview.appendChild(img);
+  });
+
+  status.textContent = "";
+});
+
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(file.name + "を読み込めませんでした"));
+    };
+
+    img.src = url;
+  });
+}
+
+async function makeSquareJpeg(file) {
+  const img = await loadImage(file);
+
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = (img.naturalWidth - side) / 2;
+  const sy = (img.naturalHeight - side) / 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 900;
+  canvas.height = 900;
+
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(
+    img, sx, sy, side, side,
+    0, 0, 900, 900
+  );
+
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
+makeButton.addEventListener("click", async () => {
+  if (!selectedFiles.length) return;
+
+  if (!window.jspdf) {
+    status.textContent = "PDF作成ライブラリを読み込めません。通信環境を確認してください。";
+    return;
+  }
+
+  makeButton.disabled = true;
+
+  try {
+    const { jsPDF } = window.jspdf;
+
+    const pdf = new jsPDF({
+      orientation: "portrait",
+      unit: "mm",
+      format: "a4"
+    });
+
+    const photoSize = 38;
+    const gap = 3;
+    const cols = 5;
+    const rows = 6;
+    const perPage = cols * rows;
+
+    const pageW = 210;
+    const pageH = 297;
+
+    const gridW = cols * photoSize + (cols - 1) * gap;
+    const gridH = rows * photoSize + (rows - 1) * gap;
+
+    const marginX = (pageW - gridW) / 2;
+    const marginY = (pageH - gridH) / 2;
+
+    for (let i = 0; i < selectedFiles.length; i++) {
+      status.textContent =
+        `写真を処理中... ${i + 1} / ${selectedFiles.length}`;
+
+      if (i > 0 && i % perPage === 0) {
+        pdf.addPage();
+      }
+
+      const data = await makeSquareJpeg(selectedFiles[i]);
+
+      const position = i % perPage;
+      const row = Math.floor(position / cols);
+      const col = position % cols;
+
+      const x = marginX + col * (photoSize + gap);
+      const y = marginY + row * (photoSize + gap);
+
+      pdf.addImage(data, "JPEG", x, y, photoSize, photoSize, undefined, "FAST");
+    }
+
+    pdf.save("photo_sheet_38mm.pdf");
+
+    const pages = Math.ceil(selectedFiles.length / perPage);
+    status.textContent =
+      `完成しました！\n写真：${selectedFiles.length}枚\nページ数：${pages}ページ`;
+
+  } catch (error) {
+    console.error(error);
+    status.textContent = "エラー：" + error.message;
+  } finally {
+    makeButton.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
