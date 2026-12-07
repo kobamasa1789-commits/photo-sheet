@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Photo Sheet Maker</title>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
 <style>
 * { box-sizing: border-box; }
 body {
@@ -27,30 +28,65 @@ button, .upload {
 .upload { background: #e9eef8; color: #234; }
 button { background: #2457a7; color: white; }
 button:disabled { background: #aaa; }
+button.secondary { background: #eee; color: #444; margin-top: 10px; }
 input[type=file] { display: none; }
 .info { color: #666; font-size: 13px; line-height: 1.7; }
+#count { font-size: 17px; font-weight: bold; color: #222; margin: 14px 0 2px; }
+#countSub { margin: 0 0 6px; }
+.progressbar {
+  height: 10px; background: #e6e6e6; border-radius: 999px;
+  overflow: hidden; margin: 8px 0 4px;
+}
+.progressbar > div {
+  height: 100%; width: 0%; background: #2457a7;
+  border-radius: 999px; transition: width .2s;
+}
+.progressbar.full > div { background: #2e9e5b; }
 #preview {
   display: grid; grid-template-columns: repeat(4, 1fr);
   gap: 6px; margin-top: 14px;
 }
-#preview img {
-  width: 100%; aspect-ratio: 1;
+.thumb { position: relative; }
+.thumb img {
+  width: 100%; aspect-ratio: 1; display: block;
   object-fit: cover; border-radius: 5px;
 }
+.thumb .num {
+  position: absolute; left: 4px; top: 4px;
+  background: rgba(0,0,0,.65); color: #fff;
+  font-size: 11px; font-weight: bold;
+  padding: 2px 6px; border-radius: 999px;
+}
+.thumb .del {
+  position: absolute; right: 4px; top: 4px;
+  width: 24px; height: 24px; padding: 0;
+  border-radius: 999px; background: rgba(0,0,0,.65);
+  color: #fff; font-size: 14px; line-height: 24px;
+}
 #status { white-space: pre-wrap; font-size: 14px; }
+#downloadArea { display: none; margin-top: 14px; }
+#downloadLink {
+  display: block; width: 100%; padding: 16px;
+  border-radius: 12px; background: #2e9e5b; color: white;
+  font-size: 16px; font-weight: bold; text-align: center;
+  text-decoration: none;
+}
 </style>
 </head>
 <body>
 <div class="container">
   <h1>Photo Sheet Maker</h1>
-  <p class="info">写真30枚をA4用紙1枚に配置するツールです。</p>
+  <p class="info">写真30枚をA4用紙1枚に配置するツールです。写真は何回かに分けて追加できます。</p>
 
   <div class="card">
     <h3>① 写真を選択</h3>
-    <label class="upload" for="photos">写真をまとめて選ぶ</label>
-    <input id="photos" type="file" accept="image/*" multiple>
-    <p id="count" class="info">選択された写真：0枚</p>
+    <label class="upload" for="photos">写真を選ぶ（追加できます）</label>
+    <input id="photos" type="file" accept="image/*,.heic,.heif" multiple>
+    <p id="count">選択された写真：0 / 30枚</p>
+    <p id="countSub" class="info">あと30枚選べます</p>
+    <div class="progressbar" id="progressbar"><div></div></div>
     <div id="preview"></div>
+    <button id="clear" class="secondary" disabled>すべて削除する</button>
   </div>
 
   <div class="card">
@@ -68,6 +104,10 @@ input[type=file] { display: none; }
     <h3>③ PDF作成</h3>
     <button id="make" disabled>PDFを作成する</button>
     <p id="status" class="info"></p>
+    <div id="downloadArea">
+      <a id="downloadLink" href="#" download="photo_sheet_38mm.pdf">PDFをダウンロードする</a>
+      <p class="info">iPhoneの場合：上のボタンを押すとPDFが表示されます。共有ボタン（□に↑）から「ファイルに保存」を選んでください。そのPDFをコンビニのネットプリント等に登録して印刷できます。</p>
+    </div>
   </div>
 </div>
 
@@ -75,134 +115,217 @@ input[type=file] { display: none; }
 const input = document.getElementById("photos");
 const preview = document.getElementById("preview");
 const count = document.getElementById("count");
+const countSub = document.getElementById("countSub");
+const progressbar = document.getElementById("progressbar");
+const clearButton = document.getElementById("clear");
 const makeButton = document.getElementById("make");
 const status = document.getElementById("status");
+const downloadArea = document.getElementById("downloadArea");
+const downloadLink = document.getElementById("downloadLink");
 
-let selectedFiles = [];
+const PER_PAGE = 30;
+// items: { blob, url, name }  ※HEICは変換後のJPEG blobを保持する
+let items = [];
+let pdfUrl = null;
 
-input.addEventListener("change", () => {
-  selectedFiles = Array.from(input.files || []);
+function isHeic(file) {
+  const name = (file.name || "").toLowerCase();
+  return file.type === "image/heic" || file.type === "image/heif" ||
+         name.endsWith(".heic") || name.endsWith(".heif");
+}
+
+async function toUsableBlob(file) {
+  if (isHeic(file) && window.heic2any) {
+    const out = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 });
+    return Array.isArray(out) ? out[0] : out;
+  }
+  return file;
+}
+
+function render() {
+  const n = items.length;
+  count.textContent = `選択された写真：${n} / ${PER_PAGE}枚`;
+  if (n === 0) {
+    countSub.textContent = `あと${PER_PAGE}枚選べます`;
+  } else if (n < PER_PAGE) {
+    countSub.textContent = `あと${PER_PAGE - n}枚で1ページ（30枚）になります。このままPDFにすることもできます`;
+  } else if (n === PER_PAGE) {
+    countSub.textContent = "ちょうど1ページ（30枚）です";
+  } else {
+    const pages = Math.ceil(n / PER_PAGE);
+    countSub.textContent = `${pages}ページ分あります（${PER_PAGE}枚ごとにページが分かれます）`;
+  }
+  progressbar.querySelector("div").style.width =
+    Math.min(100, (n / PER_PAGE) * 100) + "%";
+  progressbar.classList.toggle("full", n >= PER_PAGE);
+
   preview.innerHTML = "";
-
-  count.textContent = `選択された写真：${selectedFiles.length}枚`;
-  makeButton.disabled = selectedFiles.length === 0;
-
-  selectedFiles.forEach(file => {
-    const url = URL.createObjectURL(file);
+  items.forEach((item, idx) => {
+    const wrap = document.createElement("div");
+    wrap.className = "thumb";
     const img = document.createElement("img");
-    img.src = url;
-    preview.appendChild(img);
+    img.src = item.url;
+    img.alt = item.name || "";
+    const num = document.createElement("span");
+    num.className = "num";
+    num.textContent = idx + 1;
+    const del = document.createElement("button");
+    del.className = "del";
+    del.type = "button";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "この写真を削除");
+    del.addEventListener("click", () => {
+      URL.revokeObjectURL(items[idx].url);
+      items.splice(idx, 1);
+      hideDownload();
+      render();
+    });
+    wrap.appendChild(img);
+    wrap.appendChild(num);
+    wrap.appendChild(del);
+    preview.appendChild(wrap);
   });
 
-  status.textContent = "";
+  makeButton.disabled = n === 0;
+  clearButton.disabled = n === 0;
+}
+
+input.addEventListener("change", async () => {
+  const files = Array.from(input.files || []);
+  input.value = ""; // 同じ写真を選び直せるようにリセット（追加式なので消えない）
+  if (!files.length) return;
+
+  makeButton.disabled = true;
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    status.textContent = `写真を読み込み中... ${i + 1} / ${files.length}`;
+    try {
+      const blob = await toUsableBlob(files[i]);
+      items.push({ blob, url: URL.createObjectURL(blob), name: files[i].name });
+    } catch (e) {
+      console.error(e);
+      failed.push(files[i].name || "写真");
+    }
+    render();
+  }
+  status.textContent = failed.length
+    ? `読み込めなかった写真があります：${failed.join("、")}`
+    : "";
+  hideDownload();
+  render();
 });
 
-function loadImage(file) {
+clearButton.addEventListener("click", () => {
+  items.forEach(it => URL.revokeObjectURL(it.url));
+  items = [];
+  hideDownload();
+  status.textContent = "";
+  render();
+});
+
+function hideDownload() {
+  downloadArea.style.display = "none";
+  if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
+}
+
+function loadImage(blob) {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(blob);
     const img = new Image();
-
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
-    };
-
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error(file.name + "を読み込めませんでした"));
+      reject(new Error("画像を読み込めませんでした"));
     };
-
     img.src = url;
   });
 }
 
-async function makeSquareJpeg(file) {
-  const img = await loadImage(file);
-
+async function makeSquareJpeg(blob) {
+  const img = await loadImage(blob);
   const side = Math.min(img.naturalWidth, img.naturalHeight);
   const sx = (img.naturalWidth - side) / 2;
   const sy = (img.naturalHeight - side) / 2;
-
   const canvas = document.createElement("canvas");
   canvas.width = 900;
   canvas.height = 900;
-
   const ctx = canvas.getContext("2d");
-  ctx.drawImage(
-    img, sx, sy, side, side,
-    0, 0, 900, 900
-  );
-
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, 900, 900);
   return canvas.toDataURL("image/jpeg", 0.92);
 }
 
 makeButton.addEventListener("click", async () => {
-  if (!selectedFiles.length) return;
-
+  if (!items.length) return;
   if (!window.jspdf) {
     status.textContent = "PDF作成ライブラリを読み込めません。通信環境を確認してください。";
     return;
   }
-
   makeButton.disabled = true;
+  hideDownload();
 
   try {
     const { jsPDF } = window.jspdf;
-
-    const pdf = new jsPDF({
-      orientation: "portrait",
-      unit: "mm",
-      format: "a4"
-    });
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
     const photoSize = 38;
     const gap = 3;
     const cols = 5;
     const rows = 6;
     const perPage = cols * rows;
-
     const pageW = 210;
     const pageH = 297;
-
     const gridW = cols * photoSize + (cols - 1) * gap;
     const gridH = rows * photoSize + (rows - 1) * gap;
-
     const marginX = (pageW - gridW) / 2;
     const marginY = (pageH - gridH) / 2;
 
-    for (let i = 0; i < selectedFiles.length; i++) {
-      status.textContent =
-        `写真を処理中... ${i + 1} / ${selectedFiles.length}`;
-
-      if (i > 0 && i % perPage === 0) {
-        pdf.addPage();
+    const failedNames = [];
+    let placed = 0;
+    for (let i = 0; i < items.length; i++) {
+      status.textContent = `写真を処理中... ${i + 1} / ${items.length}`;
+      let data;
+      try {
+        data = await makeSquareJpeg(items[i].blob);
+      } catch (e) {
+        console.error(e);
+        failedNames.push(items[i].name || `${i + 1}枚目`);
+        continue;
       }
-
-      const data = await makeSquareJpeg(selectedFiles[i]);
-
-      const position = i % perPage;
+      if (placed > 0 && placed % perPage === 0) pdf.addPage();
+      const position = placed % perPage;
       const row = Math.floor(position / cols);
       const col = position % cols;
-
       const x = marginX + col * (photoSize + gap);
       const y = marginY + row * (photoSize + gap);
-
       pdf.addImage(data, "JPEG", x, y, photoSize, photoSize, undefined, "FAST");
+      placed++;
     }
 
-    pdf.save("photo_sheet_38mm.pdf");
+    if (placed === 0) {
+      status.textContent = "エラー：配置できた写真がありませんでした。別の写真で試してください。";
+      return;
+    }
 
-    const pages = Math.ceil(selectedFiles.length / perPage);
+    // iPhone Safariでは pdf.save() の自動ダウンロードが動かないことが多いため、
+    // BlobのURLを作って「ダウンロード」リンクを明示的に表示する方式に変更。
+    const blob = pdf.output("blob");
+    pdfUrl = URL.createObjectURL(blob);
+    downloadLink.href = pdfUrl;
+    downloadArea.style.display = "block";
+
+    const pages = Math.ceil(placed / perPage);
     status.textContent =
-      `完成しました！\n写真：${selectedFiles.length}枚\nページ数：${pages}ページ`;
-
+      `完成しました！\n写真：${placed}枚\nページ数：${pages}ページ\n下の緑のボタンからPDFを保存してください。` +
+      (failedNames.length ? `\n読み込めなかった写真：${failedNames.join("、")}` : "");
   } catch (error) {
     console.error(error);
     status.textContent = "エラー：" + error.message;
   } finally {
-    makeButton.disabled = false;
+    makeButton.disabled = items.length === 0;
   }
 });
+
+render();
 </script>
 </body>
 </html>
