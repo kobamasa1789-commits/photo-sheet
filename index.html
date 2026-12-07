@@ -286,12 +286,16 @@ async function makeSquareJpeg(blob) {
   const side = Math.min(img.naturalWidth, img.naturalHeight);
   const sx = (img.naturalWidth - side) / 2;
   const sy = (img.naturalHeight - side) / 2;
+  // 38mm四方の印刷に必要なのは300dpiで約450px。
+  // 600px（約400dpi）にすれば画質は十分で、PDF容量を半分以下に抑えられる。
+  // ※900pxだと30枚で約11MBになり、セブンのネットプリント上限10MBを超える。
+  const OUT = 600;
   const canvas = document.createElement("canvas");
-  canvas.width = 900;
-  canvas.height = 900;
+  canvas.width = OUT;
+  canvas.height = OUT;
   const ctx = canvas.getContext("2d");
-  ctx.drawImage(img, sx, sy, side, side, 0, 0, 900, 900);
-  return canvas.toDataURL("image/jpeg", 0.92);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, OUT, OUT);
+  return canvas.toDataURL("image/jpeg", 0.85);
 }
 
 makeButton.addEventListener("click", async () => {
@@ -355,8 +359,13 @@ makeButton.addEventListener("click", async () => {
     downloadArea.style.display = "block";
 
     const pages = Math.ceil(placed / perPage);
+    const sizeMB = (blob.size / 1024 / 1024).toFixed(1);
     status.textContent =
-      `完成しました！\n写真：${placed}枚\nページ数：${pages}ページ\n下の緑の「PDFを共有して保存する」ボタンから保存してください。` +
+      `完成しました！\n写真：${placed}枚\nページ数：${pages}ページ\nファイル容量：${sizeMB}MB` +
+      (blob.size > 10 * 1024 * 1024
+        ? "\n注意：10MBを超えているため、セブン-イレブンのネットプリントには登録できません。"
+        : "（セブン-イレブンのネットプリント上限10MB以内です）") +
+      `\n下の緑の「PDFを共有して保存する」ボタンから保存してください。` +
       (failedNames.length ? `\n読み込めなかった写真：${failedNames.join("、")}` : "");
   } catch (error) {
     console.error(error);
