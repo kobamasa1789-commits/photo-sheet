@@ -67,10 +67,12 @@ input[type=file] { display: none; }
 #downloadArea { display: none; margin-top: 14px; }
 #downloadLink {
   display: block; width: 100%; padding: 16px;
-  border-radius: 12px; background: #2e9e5b; color: white;
+  border-radius: 12px; background: #fff; color: #2457a7;
+  border: 2px solid #2457a7;
   font-size: 16px; font-weight: bold; text-align: center;
-  text-decoration: none;
+  text-decoration: none; margin-top: 10px;
 }
+#shareButton { background: #2e9e5b; }
 </style>
 </head>
 <body>
@@ -105,8 +107,9 @@ input[type=file] { display: none; }
     <button id="make" disabled>PDFを作成する</button>
     <p id="status" class="info"></p>
     <div id="downloadArea">
-      <a id="downloadLink" href="#" download="photo_sheet_38mm.pdf">PDFをダウンロードする</a>
-      <p class="info">iPhoneの場合：上のボタンを押すとPDFが表示されます。共有ボタン（□に↑）から「ファイルに保存」を選んでください。そのPDFをコンビニのネットプリント等に登録して印刷できます。</p>
+      <button id="shareButton" type="button">PDFを共有して保存する</button>
+      <a id="downloadLink" href="#" download="photo_sheet_38mm.pdf">PDFを表示する（予備）</a>
+      <p class="info">おすすめは緑の「PDFを共有して保存する」ボタンです。共有メニューが開くので「ファイルに保存」を選んでください。保存したPDFをコンビニのネットプリント等に登録して印刷できます。</p>
     </div>
   </div>
 </div>
@@ -122,11 +125,13 @@ const makeButton = document.getElementById("make");
 const status = document.getElementById("status");
 const downloadArea = document.getElementById("downloadArea");
 const downloadLink = document.getElementById("downloadLink");
+const shareButton = document.getElementById("shareButton");
 
 const PER_PAGE = 30;
 // items: { blob, url, name }  ※HEICは変換後のJPEG blobを保持する
 let items = [];
 let pdfUrl = null;
+let pdfBlob = null;
 
 function isHeic(file) {
   const name = (file.name || "").toLowerCase();
@@ -226,7 +231,26 @@ clearButton.addEventListener("click", () => {
 function hideDownload() {
   downloadArea.style.display = "none";
   if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
+  pdfBlob = null;
 }
+
+shareButton.addEventListener("click", async () => {
+  if (!pdfBlob) return;
+  const file = new File([pdfBlob], "photo_sheet_38mm.pdf", { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (e) {
+      // ユーザーが共有メニューを閉じた場合は何もしない
+      if (e && e.name !== "AbortError") {
+        console.error(e);
+        status.textContent = "共有を開けませんでした。下の「PDFを表示する」から保存してください。";
+      }
+    }
+  } else {
+    status.textContent = "このブラウザは共有に対応していません。下の「PDFを表示する」を押して、共有ボタン（□に↑）から「ファイルに保存」を選んでください。";
+  }
+});
 
 function loadImage(blob) {
   return new Promise((resolve, reject) => {
@@ -309,13 +333,14 @@ makeButton.addEventListener("click", async () => {
     // iPhone Safariでは pdf.save() の自動ダウンロードが動かないことが多いため、
     // BlobのURLを作って「ダウンロード」リンクを明示的に表示する方式に変更。
     const blob = pdf.output("blob");
+    pdfBlob = blob;
     pdfUrl = URL.createObjectURL(blob);
     downloadLink.href = pdfUrl;
     downloadArea.style.display = "block";
 
     const pages = Math.ceil(placed / perPage);
     status.textContent =
-      `完成しました！\n写真：${placed}枚\nページ数：${pages}ページ\n下の緑のボタンからPDFを保存してください。` +
+      `完成しました！\n写真：${placed}枚\nページ数：${pages}ページ\n下の緑の「PDFを共有して保存する」ボタンから保存してください。` +
       (failedNames.length ? `\n読み込めなかった写真：${failedNames.join("、")}` : "");
   } catch (error) {
     console.error(error);
